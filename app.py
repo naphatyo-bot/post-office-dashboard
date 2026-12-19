@@ -45,6 +45,8 @@ def normalize_code_series(series: pd.Series) -> pd.Series:
 
 def load_dataframe_from_source(source, is_csv: bool = False) -> pd.DataFrame:
     if is_csv:
+        if hasattr(source, "seek"):
+            source.seek(0)
         df = pd.read_csv(source)
     else:
         if hasattr(source, "seek"):
@@ -168,31 +170,52 @@ st.title("วิเคราะห์รายได้-รายจ่าย �
 st.caption("เปรียบเทียบผลต่างเป็น % พร้อมระบายสีตามสถานะ และแยกสิทธิ์ตามรหัสจังหวัด/สาขาย่อย")
 
 # ---------------- อัปโหลดไฟล์ (เฉพาะ admin เท่านั้น) ----------------
+if "shared_df" not in st.session_state:
+    st.session_state.shared_df = None
+if "last_uploaded_sig" not in st.session_state:
+    st.session_state.last_uploaded_sig = None
+
 if is_admin:
-    with st.expander("อัปเดตไฟล์ข้อมูลกลาง (เฉพาะผู้ดูแลระบบ)", expanded=not SHARED_DATA_FILE.exists()):
+    with st.expander(
+        "อัปเดตไฟล์ข้อมูลกลาง (เฉพาะผู้ดูแลระบบ)",
+        expanded=(not SHARED_DATA_FILE.exists() and st.session_state.shared_df is None),
+    ):
         uploaded_file = st.file_uploader(
             "อัปโหลดไฟล์ Excel (.xlsx) หรือ CSV เพื่ออัปเดตข้อมูลให้ทุกจังหวัดและสาขา",
             type=["xlsx", "csv"],
+            key="admin_shared_uploader",
         )
         if uploaded_file is not None:
+            sig = f"{uploaded_file.name}:{uploaded_file.size}"
             try:
                 is_csv = uploaded_file.name.lower().endswith(".csv")
                 preview_df = load_dataframe_from_source(uploaded_file, is_csv=is_csv)
                 export_cols = [c for c in preview_df.columns if c not in {"_zip", "_prov"}]
-                SHARED_DATA_FILE.write_bytes(to_excel_bytes(preview_df[export_cols], sheet_name="ข้อมูลกลาง"))
-                st.success(f"อัปเดตไฟล์ข้อมูลกลางเรียบร้อยแล้ว ({len(preview_df)} แถว)")
-                st.rerun()
-            except Exception as e:
-                st.error(f"อ่านไฟล์ไม่สำเร็จ: {e}")
+                excel_payload = to_excel_bytes(preview_df[export_cols], sheet_name="ข้อมูลกลาง")
 
-if not SHARED_DATA_FILE.exists():
+                try:
+                    SHARED_DATA_FILE.write_bytes(excel_payload)
+                except Exception as disk_err:
+                    st.warning(f"บันทึกไฟล์ลงดิสก์ไม่สำเร็จ (ใช้งานในหน่วยความจำชั่วคราว): {disk_err}")
+
+                st.session_state.shared_df = preview_df.copy()
+                if st.session_state.last_uploaded_sig != sig:
+                    st.session_state.last_uploaded_sig = sig
+                st.success(f"อัปเดตไฟล์ข้อมูลกลางเรียบร้อยแล้ว ({len(preview_df)} แถว)")
+            except Exception as e:
+                st.error(f"อ่านหรือบันทึกไฟล์ไม่สำเร็จ: {e}")
+
+if st.session_state.shared_df is not None:
+    df = st.session_state.shared_df.copy()
+elif SHARED_DATA_FILE.exists():
+    df = load_dataframe_from_source(SHARED_DATA_FILE, is_csv=False)
+    st.session_state.shared_df = df.copy()
+else:
     if is_admin:
         st.info("ยังไม่มีไฟล์ข้อมูลกลางในระบบ กรุณาอัปโหลดไฟล์ Excel หรือ CSV ด้านบน")
     else:
         st.warning("ยังไม่มีข้อมูลในระบบ กรุณาติดต่อผู้ดูแลระบบ (admin) เพื่ออัปโหลดไฟล์")
     st.stop()
-
-df = load_dataframe_from_source(SHARED_DATA_FILE, is_csv=False)
 
 # ---------------- กรองสิทธิ์ตามผู้ใช้ ----------------
 filtered = df.copy()
