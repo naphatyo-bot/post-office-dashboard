@@ -1,8 +1,15 @@
 import hmac
 from io import BytesIO
 from pathlib import Path
+import altair as alt
 import pandas as pd
 import streamlit as st
+
+try:
+    import plotly.graph_objects as go
+    HAS_PLOTLY = True
+except ImportError:
+    HAS_PLOTLY = False
 
 st.set_page_config(page_title="ระบบวิเคราะห์รายได้-รายจ่าย ปณ.", layout="wide")
 
@@ -420,7 +427,12 @@ def color_margin(val):
 
 display_cols = [c for c in filtered.columns if c not in {"_zip", "_prov"}]
 
-tab1, tab2, tab3 = st.tabs(["ตารางระบายสี % ส่วนต่าง", "กราฟ % ส่วนต่าง", "เปรียบเทียบรายได้ vs รายจ่าย"])
+tab1, tab2, tab3, tab4 = st.tabs([
+    "ตารางระบายสี % ส่วนต่าง",
+    "กราฟ % ส่วนต่าง (แนวนอน)",
+    "เปรียบเทียบรายได้ vs รายจ่าย (แนวนอน)",
+    "เรดาห์ % ส่วนต่าง",
+])
 
 with tab1:
     fmt = {}
@@ -441,11 +453,111 @@ with tab1:
 
 with tab2:
     if {"ที่ทำการ", "% ส่วนต่าง"}.issubset(filtered.columns):
-        st.bar_chart(filtered.set_index("ที่ทำการ")[["% ส่วนต่าง"]], color="#059669")
+        chart_df = filtered[["ที่ทำการ", "% ส่วนต่าง"]].copy()
+        chart_df["สถานะ"] = chart_df["% ส่วนต่าง"].apply(
+            lambda v: "ติดลบ (<0%)" if v < 0 else ("เฝ้าระวัง (<20%)" if v < 20 else "ดี (>=20%)")
+        )
+        chart_height = max(320, len(chart_df) * 32)
+
+        bars = (
+            alt.Chart(chart_df)
+            .mark_bar(cornerRadiusEnd=4)
+            .encode(
+                y=alt.Y(
+                    "ที่ทำการ:N",
+                    sort=alt.EncodingSortField(field="% ส่วนต่าง", order="descending"),
+                    title="ที่ทำการ",
+                ),
+                x=alt.X("% ส่วนต่าง:Q", title="% ส่วนต่าง"),
+                color=alt.Color(
+                    "สถานะ:N",
+                    scale=alt.Scale(
+                        domain=["ติดลบ (<0%)", "เฝ้าระวัง (<20%)", "ดี (>=20%)"],
+                        range=["#dc2626", "#d97706", "#059669"],
+                    ),
+                    legend=alt.Legend(title="ระดับ % ส่วนต่าง"),
+                ),
+                tooltip=["ที่ทำการ", alt.Tooltip("% ส่วนต่าง:Q", format="+.2f"), "สถานะ"],
+            )
+            .properties(height=chart_height)
+        )
+        zero_rule = (
+            alt.Chart(pd.DataFrame({"x": [0]}))
+            .mark_rule(color="#64748b", strokeDash=[4, 4])
+            .encode(x="x:Q")
+        )
+        st.altair_chart(bars + zero_rule, use_container_width=True)
 
 with tab3:
     if {"ที่ทำการ", "รายได้", "รายจ่าย"}.issubset(filtered.columns):
-        st.bar_chart(filtered.set_index("ที่ทำการ")[["รายได้", "รายจ่าย"]])
+        melted = filtered.melt(
+            id_vars=["ที่ทำการ"],
+            value_vars=["รายได้", "รายจ่าย"],
+            var_name="ประเภท",
+            value_name="จำนวนเงิน",
+        )
+        chart_height = max(340, len(filtered) * 42)
+        grouped_h = (
+            alt.Chart(melted)
+            .mark_bar(cornerRadiusEnd=3)
+            .encode(
+                y=alt.Y("ที่ทำการ:N", sort=None, title="ที่ทำการ"),
+                yOffset="ประเภท:N",
+                x=alt.X("จำนวนเงิน:Q", title="บาท"),
+                color=alt.Color(
+                    "ประเภท:N",
+                    scale=alt.Scale(domain=["รายได้", "รายจ่าย"], range=["#2563eb", "#d97706"]),
+                ),
+                tooltip=["ที่ทำการ", "ประเภท", alt.Tooltip("จำนวนเงิน:Q", format=",.0f")],
+            )
+            .properties(height=chart_height)
+        )
+        st.altair_chart(grouped_h, use_container_width=True)
+
+with tab4:
+    if not HAS_PLOTLY:
+        st.info("กราฟเรดาห์ต้องเพิ่ม `plotly` ใน `requirements.txt` แล้ว Reboot แอปครับ")
+    elif {"ที่ทำการ", "% ส่วนต่าง"}.issubset(filtered.columns):
+        radar_df = filtered[["ที่ทำการ", "% ส่วนต่าง"]].dropna().copy()
+        if len(radar_df) > 10:
+            st.caption("หมายเหตุ: ข้อมูลมีหลายสาขา แนะนำเลือกกรองสาขาด้านบนให้เหลือไม่เกิน 10 แห่งเพื่อให้อ่านง่าย")
+
+        theta = radar_df["ที่ทำการ"].tolist() + [radar_df["ที่ทำการ"].iloc[0]]
+        r_vals = radar_df["% ส่วนต่าง"].tolist() + [radar_df["% ส่วนต่าง"].iloc[0]]
+
+        fig = go.Figure()
+        fig.add_trace(
+            go.Scatterpolar(
+                r=r_vals,
+                theta=theta,
+                fill="toself",
+                name="% ส่วนต่าง",
+                line=dict(color="#2563eb", width=2),
+                fillcolor="rgba(37, 99, 235, 0.18)",
+            )
+        )
+        fig.add_trace(
+            go.Scatterpolar(
+                r=radar_df["% ส่วนต่าง"].tolist(),
+                theta=radar_df["ที่ทำการ"].tolist(),
+                mode="markers",
+                name="รายสาขา",
+                marker=dict(
+                    size=9,
+                    color=[
+                        "#dc2626" if v < 0 else ("#d97706" if v < 20 else "#059669")
+                        for v in radar_df["% ส่วนต่าง"]
+                    ],
+                ),
+            )
+        )
+        fig.update_layout(
+            polar=dict(radialaxis=dict(visible=True, ticksuffix="%")),
+            showlegend=True,
+            height=520,
+            margin=dict(t=40, b=40, l=60, r=60),
+        )
+        st.plotly_chart(fig, use_container_width=True)
 
 # ---------------- ปุ่ม Export Excel เฉพาะข้อมูลตามสิทธิ์ ----------------
 excel_bytes = to_excel_bytes(filtered[display_cols], sheet_name="สรุปตามสิทธิ์")
