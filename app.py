@@ -1,9 +1,10 @@
+import hmac
 import pandas as pd
 import streamlit as st
 
-st.set_page_config(page_title="วิเคราะห์รายได้-รายจ่าย ปณ.", layout="wide")
+st.set_page_config(page_title="ระบบวิเคราะห์รายได้-รายจ่าย ปณ.", layout="wide")
 
-# แต่งสีการ์ด KPI และสไตล์หน้าเว็บ
+# สไตล์การ์ด KPI
 st.markdown(
     """
     <style>
@@ -26,18 +27,86 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
+
+def normalize_code_series(series: pd.Series) -> pd.Series:
+    """แปลงรหัสไปรษณีย์/รหัสจังหวัดให้เป็นสตริงสะอาด กันเลขศูนย์นำหน้าหายและทศนิยม .0"""
+    raw = series.astype(str).str.strip()
+    num = pd.to_numeric(series, errors="coerce")
+    num_str = num.fillna(-1).astype("int64").astype(str)
+    # คงรหัส 5 หลักที่มี 0 นำหน้าไว้ถ้ามี
+    cleaned = raw.where(raw.str.fullmatch(r"\d{5}"), num_str)
+    return cleaned.where(cleaned != "-1", "")
+
+
+def get_admin_password() -> str:
+    if "ADMIN_PASSWORD" in st.secrets:
+        return str(st.secrets["ADMIN_PASSWORD"])
+    return "1234"
+
+
+def login_screen() -> dict | None:
+    st.title("เข้าสู่ระบบวิเคราะห์รายได้-รายจ่าย ที่ทำการไปรษณีย์")
+    st.caption("ผู้ดูแล: admin / 1234 | สาขาหรือจังหวัด: ใช้รหัสไปรษณีย์เป็นทั้งชื่อผู้ใช้และรหัสผ่าน (เช่น 40000 / 40000 หรือ 40110 / 40110)")
+
+    with st.form("login_form"):
+        username = st.text_input("ชื่อผู้ใช้ (Username)").strip()
+        password = st.text_input("รหัสผ่าน (Password)", type="password").strip()
+        submitted = st.form_submit_button("เข้าสู่ระบบ")
+
+    if not submitted:
+        return None
+
+    if not username or not password:
+        st.error("กรุณากรอกชื่อผู้ใช้และรหัสผ่าน")
+        return None
+
+    if username.lower() == "admin":
+        if hmac.compare_digest(password, get_admin_password()):
+            return {"role": "admin", "code": None, "username": "admin"}
+        st.error("รหัสผ่านผู้ดูแลไม่ถูกต้อง")
+        return None
+
+    if username == password:
+        return {"role": "office", "code": username, "username": username}
+
+    st.error("รหัสผ่านไม่ถูกต้อง (สำหรับสาขา/จังหวัด ให้ใช้รหัสเดียวกับชื่อผู้ใช้)")
+    return None
+
+
+# ---------------- ตรวจสถานะล็อกอิน ----------------
+if "auth_user" not in st.session_state:
+    st.session_state.auth_user = None
+
+if st.session_state.auth_user is None:
+    logged = login_screen()
+    if logged is None:
+        st.stop()
+    st.session_state.auth_user = logged
+    st.rerun()
+
+auth_user = st.session_state.auth_user
+
+with st.sidebar:
+    st.write(f"ผู้ใช้: **{auth_user['username']}**")
+    role_label = "ผู้ดูแลระบบ (เห็นทั้งหมด)" if auth_user["role"] == "admin" else f"รหัสสิทธิ์: {auth_user['code']}"
+    st.write(role_label)
+    if st.button("ออกจากระบบ"):
+        st.session_state.auth_user = None
+        st.rerun()
+
+# ---------------- ส่วนหัวและอัปโหลดไฟล์ ----------------
 st.title("วิเคราะห์รายได้-รายจ่าย ที่ทำการไปรษณีย์")
-st.caption("เปรียบเทียบผลต่างเป็น % พร้อมไฮไลต์สีตามสถานะกำไร/ขาดทุน")
+st.caption("เปรียบเทียบผลต่างเป็น % พร้อมระบายสีตามสถานะ และแยกสิทธิ์ตามรหัสจังหวัด/สาขาย่อย")
 
 uploaded_file = st.file_uploader("อัปโหลดไฟล์ Excel (.xlsx) หรือ CSV", type=["xlsx", "csv"])
 if uploaded_file is None:
-    st.info("กรุณาอัปโหลดไฟล์ที่มีคอลัมน์: ลำดับ, รหัสไปรษณีย์, ที่ทำการ, รายได้, รายจ่าย")
+    st.info("กรุณาอัปโหลดไฟล์ที่มีคอลัมน์: รหัสไปรษณีย์, ที่ทำการ, รายได้, รายจ่าย (และ รหัสจังหวัด หากต้องการแยกสิทธิ์ระดับจังหวัด)")
     st.stop()
 
-if uploaded_file.name.endswith(".csv"):
+if uploaded_file.name.lower().endswith(".csv"):
     df = pd.read_csv(uploaded_file)
 else:
-    preview = pd.read_excel(uploaded_file, header=None, nrows=5)
+    preview = pd.read_excel(uploaded_file, header=None, nrows=6)
     header_row = 0
     for idx, row in preview.iterrows():
         text = " ".join(row.dropna().astype(str))
@@ -50,7 +119,12 @@ else:
 df.columns = df.columns.astype(str).str.strip()
 df = df.dropna(how="all")
 
-for col in ["รหัสไปรษณีย์", "รายได้", "รายจ่าย"]:
+if "รหัสไปรษณีย์" in df.columns:
+    df["_zip"] = normalize_code_series(df["รหัสไปรษณีย์"])
+if "รหัสจังหวัด" in df.columns:
+    df["_prov"] = normalize_code_series(df["รหัสจังหวัด"])
+
+for col in ["รายได้", "รายจ่าย"]:
     if col in df.columns:
         df[col] = pd.to_numeric(df[col], errors="coerce")
 
@@ -68,30 +142,64 @@ if {"รายได้", "รายจ่าย"}.issubset(df.columns):
         axis=1,
     )
 
-# ตัวกรอง
-col_f1, col_f2 = st.columns([2, 1])
+# ---------------- กรองสิทธิ์ตามผู้ใช้ ----------------
 filtered = df.copy()
-if "ที่ทำการ" in filtered.columns:
-    office_options = sorted(filtered["ที่ทำการ"].dropna().unique().tolist())
-    with col_f1:
-        selected_offices = st.multiselect("เลือกที่ทำการไปรษณีย์", office_options)
-    with col_f2:
+code = auth_user["code"]
+
+if auth_user["role"] == "admin":
+    col_f1, col_f2, col_f3 = st.columns([1.2, 1.8, 1])
+    if "_prov" in filtered.columns:
+        prov_opts = sorted([p for p in filtered["_prov"].dropna().unique().tolist() if p])
+        with col_f1:
+            sel_prov = st.multiselect("กรองรหัสจังหวัด", prov_opts)
+        if sel_prov:
+            filtered = filtered[filtered["_prov"].isin(sel_prov)]
+    if "ที่ทำการ" in filtered.columns:
+        office_opts = sorted(filtered["ที่ทำการ"].dropna().unique().tolist())
+        with col_f2:
+            sel_offices = st.multiselect("กรองที่ทำการไปรษณีย์", office_opts)
+        if sel_offices:
+            filtered = filtered[filtered["ที่ทำการ"].isin(sel_offices)]
+    with col_f3:
         sort_by = st.selectbox(
-            "เรียงลำดับตาม",
+            "เรียงลำดับ",
             ["% ส่วนต่าง (มาก → น้อย)", "% ส่วนต่าง (น้อย → มาก)", "รายได้ (มาก → น้อย)", "ลำดับเดิม"],
         )
-    if selected_offices:
-        filtered = filtered[filtered["ที่ทำการ"].isin(selected_offices)]
+else:
+    has_zip = "_zip" in filtered.columns
+    has_prov = "_prov" in filtered.columns
 
-    if "% ส่วนต่าง" in filtered.columns:
-        if sort_by == "% ส่วนต่าง (มาก → น้อย)":
-            filtered = filtered.sort_values("% ส่วนต่าง", ascending=False)
-        elif sort_by == "% ส่วนต่าง (น้อย → มาก)":
-            filtered = filtered.sort_values("% ส่วนต่าง", ascending=True)
-        elif sort_by == "รายได้ (มาก → น้อย)" and "รายได้" in filtered.columns:
-            filtered = filtered.sort_values("รายได้", ascending=False)
+    if has_prov and (filtered["_prov"] == code).any():
+        # ตรงกับระดับจังหวัด (เช่น 40000) -> เห็นทุกสาขาย่อยในจังหวัดนั้น
+        filtered = filtered[filtered["_prov"] == code]
+        st.info(f"สิทธิ์ระดับจังหวัด ({code}): แสดงทุกสาขาย่อยในสังกัด (ไม่ขึ้นกับลำดับแถวใน Excel)")
+        if "ที่ทำการ" in filtered.columns:
+            sub_opts = sorted(filtered["ที่ทำการ"].dropna().unique().tolist())
+            pick = st.multiselect("เลือกเจาะดูสาขาย่อย (เว้นว่าง = ทั้งจังหวัด)", sub_opts)
+            if pick:
+                filtered = filtered[filtered["ที่ทำการ"].isin(pick)]
+    elif has_zip and (filtered["_zip"] == code).any():
+        # ตรงกับระดับสาขาย่อย (เช่น 40110) -> เห็นเฉพาะสาขานั้น
+        filtered = filtered[filtered["_zip"] == code]
+        st.info(f"สิทธิ์ระดับสาขา ({code}): แสดงเฉพาะข้อมูลของสาขานี้")
+    else:
+        st.warning(f"ไม่พบข้อมูลที่ตรงกับรหัส {code} ในไฟล์นี้")
+        st.stop()
 
-# การ์ด KPI มีสี
+    sort_by = st.selectbox(
+        "เรียงลำดับ",
+        ["% ส่วนต่าง (มาก → น้อย)", "% ส่วนต่าง (น้อย → มาก)", "รายได้ (มาก → น้อย)", "ลำดับเดิม"],
+    )
+
+if "% ส่วนต่าง" in filtered.columns:
+    if sort_by == "% ส่วนต่าง (มาก → น้อย)":
+        filtered = filtered.sort_values("% ส่วนต่าง", ascending=False)
+    elif sort_by == "% ส่วนต่าง (น้อย → มาก)":
+        filtered = filtered.sort_values("% ส่วนต่าง", ascending=True)
+    elif sort_by == "รายได้ (มาก → น้อย)" and "รายได้" in filtered.columns:
+        filtered = filtered.sort_values("รายได้", ascending=False)
+
+# ---------------- การ์ด KPI ----------------
 total_rev = filtered["รายได้"].sum() if "รายได้" in filtered else 0
 total_exp = filtered["รายจ่าย"].sum() if "รายจ่าย" in filtered else 0
 total_profit = filtered["กำไรสุทธิ"].sum() if "กำไรสุทธิ" in filtered else 0
@@ -106,15 +214,12 @@ c4.markdown(f'<div class="kpi-card {profit_cls}"><div class="kpi-label">% ส่
 
 st.write("")
 
-# แจ้งเตือนสาขาที่ติดลบ
 if {"ที่ทำการ", "กำไรสุทธิ"}.issubset(filtered.columns):
     loss_offices = filtered[filtered["กำไรสุทธิ"] < 0]["ที่ทำการ"].tolist()
     if loss_offices:
-        st.error(f"สาขาที่รายจ่ายสูงกว่ารายได้ (ติดลบ): {', '.join(loss_offices)}")
+        st.error(f"สาขาที่ติดลบ: {', '.join(loss_offices)}")
 
-# แท็บแสดงผล
-tab1, tab2, tab3 = st.tabs(["ตารางระบายสี % ส่วนต่าง", "กราฟ % ส่วนต่างรายสาขา", "เปรียบเทียบรายได้ vs รายจ่าย"])
-
+# ---------------- แท็บแสดงผล ----------------
 def color_margin(val):
     if pd.isna(val):
         return ""
@@ -124,35 +229,39 @@ def color_margin(val):
         return "background-color: #fef3c7; color: #92400e; font-weight: 600;"
     return "background-color: #dcfce7; color: #166534; font-weight: 600;"
 
+display_cols = [c for c in filtered.columns if c not in {"_zip", "_prov"}]
+
+tab1, tab2, tab3 = st.tabs(["ตารางระบายสี % ส่วนต่าง", "กราฟ % ส่วนต่าง", "เปรียบเทียบรายได้ vs รายจ่าย"])
+
 with tab1:
-    styled = filtered.style.format(
-        {
-            "รายได้": "{:,.0f}",
-            "รายจ่าย": "{:,.0f}",
-            "กำไรสุทธิ": "{:+,.0f}",
-            "% ส่วนต่าง": "{:+.2f}%",
-            "% รายจ่าย/รายได้": "{:.2f}%",
-        }
-    )
-    if "% ส่วนต่าง" in filtered.columns:
+    fmt = {}
+    for col, pattern in [
+        ("รายได้", "{:,.0f}"),
+        ("รายจ่าย", "{:,.0f}"),
+        ("กำไรสุทธิ", "{:+,.0f}"),
+        ("% ส่วนต่าง", "{:+.2f}%"),
+        ("% รายจ่าย/รายได้", "{:.2f}%"),
+    ]:
+        if col in display_cols:
+            fmt[col] = pattern
+
+    styled = filtered[display_cols].style.format(fmt)
+    if "% ส่วนต่าง" in display_cols:
         styled = styled.map(color_margin, subset=["% ส่วนต่าง"])
     st.dataframe(styled, use_container_width=True, hide_index=True)
 
 with tab2:
     if {"ที่ทำการ", "% ส่วนต่าง"}.issubset(filtered.columns):
-        margin_chart = filtered.set_index("ที่ทำการ")[["% ส่วนต่าง"]]
-        st.bar_chart(margin_chart, color="#059669")
+        st.bar_chart(filtered.set_index("ที่ทำการ")[["% ส่วนต่าง"]], color="#059669")
 
 with tab3:
     if {"ที่ทำการ", "รายได้", "รายจ่าย"}.issubset(filtered.columns):
-        comp_chart = filtered.set_index("ที่ทำการ")[["รายได้", "รายจ่าย"]]
-        st.bar_chart(comp_chart)
+        st.bar_chart(filtered.set_index("ที่ทำการ")[["รายได้", "รายจ่าย"]])
 
-# ปุ่มดาวน์โหลด CSV ที่คำนวณ % ส่วนต่างแล้ว
-csv_data = filtered.to_csv(index=False).encode("utf-8-sig")
+csv_data = filtered[display_cols].to_csv(index=False).encode("utf-8-sig")
 st.download_button(
-    label="ดาวน์โหลดตารางพร้อม % ส่วนต่าง (CSV)",
+    label="ดาวน์โหลดข้อมูลตามสิทธิ์ที่เห็น (CSV)",
     data=csv_data,
-    file_name="สรุปรายได้_รายจ่าย_ส่วนต่าง.csv",
+    file_name=f"สรุป_{auth_user['username']}.csv",
     mime="text/csv",
 )
