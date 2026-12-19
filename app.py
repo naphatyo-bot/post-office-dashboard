@@ -1,8 +1,14 @@
 import hmac
+from io import BytesIO
+from pathlib import Path
 import pandas as pd
 import streamlit as st
 
 st.set_page_config(page_title="ระบบวิเคราะห์รายได้-รายจ่าย ปณ.", layout="wide")
+
+DATA_DIR = Path("data")
+DATA_DIR.mkdir(exist_ok=True)
+SHARED_DATA_FILE = DATA_DIR / "latest_data.xlsx"
 
 # สไตล์การ์ด KPI
 st.markdown(
@@ -37,6 +43,62 @@ def normalize_code_series(series: pd.Series) -> pd.Series:
     return cleaned.where(cleaned != "-1", "")
 
 
+def load_dataframe_from_source(source, is_csv: bool = False) -> pd.DataFrame:
+    if is_csv:
+        df = pd.read_csv(source)
+    else:
+        if hasattr(source, "seek"):
+            source.seek(0)
+        preview = pd.read_excel(source, header=None, nrows=6)
+        header_row = 0
+        for idx, row in preview.iterrows():
+            text = " ".join(row.dropna().astype(str))
+            if "ที่ทำการ" in text and "รายได้" in text:
+                header_row = idx
+                break
+        if hasattr(source, "seek"):
+            source.seek(0)
+        df = pd.read_excel(source, header=header_row)
+
+    df.columns = df.columns.astype(str).str.strip()
+    df = df.dropna(how="all")
+
+    if "รหัสไปรษณีย์" in df.columns:
+        df["_zip"] = normalize_code_series(df["รหัสไปรษณีย์"])
+    if "รหัสจังหวัด" in df.columns:
+        df["_prov"] = normalize_code_series(df["รหัสจังหวัด"])
+
+    for col in ["รายได้", "รายจ่าย"]:
+        if col in df.columns:
+            df[col] = pd.to_numeric(df[col], errors="coerce")
+
+    if "ที่ทำการ" in df.columns:
+        df["ที่ทำการ"] = df["ที่ทำการ"].astype(str).str.strip()
+
+    if {"รายได้", "รายจ่าย"}.issubset(df.columns):
+        df["กำไรสุทธิ"] = df["รายได้"] - df["รายจ่าย"]
+        df["% ส่วนต่าง"] = df.apply(
+            lambda r: (r["กำไรสุทธิ"] / r["รายได้"] * 100)
+            if pd.notna(r["รายได้"]) and r["รายได้"] != 0
+            else 0.0,
+            axis=1,
+        )
+        df["% รายจ่าย/รายได้"] = df.apply(
+            lambda r: (r["รายจ่าย"] / r["รายได้"] * 100)
+            if pd.notna(r["รายได้"]) and r["รายได้"] != 0
+            else 0.0,
+            axis=1,
+        )
+    return df
+
+
+def to_excel_bytes(dataframe: pd.DataFrame, sheet_name: str = "สรุปข้อมูล") -> bytes:
+    output = BytesIO()
+    with pd.ExcelWriter(output, engine="openpyxl") as writer:
+        dataframe.to_excel(writer, index=False, sheet_name=sheet_name)
+    return output.getvalue()
+
+
 def get_admin_password() -> str:
     if "ADMIN_PASSWORD" in st.secrets:
         return str(st.secrets["ADMIN_PASSWORD"])
@@ -46,7 +108,7 @@ def get_admin_password() -> str:
 def login_screen() -> dict | None:
     st.title("เข้าสู่ระบบวิเคราะห์รายได้-รายจ่าย ที่ทำการไปรษณีย์")
     st.caption(
-        "ผู้ดูแล: admin / 1234 | สาขาหรือจังหวัด: ใช้รหัสไปรษณีย์เป็นทั้งชื่อผู้ใช้และรหัสผ่าน "
+        "ผู้ดูแล: admin / 1234 | จังหวัดหรือสาขา: ใช้รหัสไปรษณีย์เป็นทั้งชื่อผู้ใช้และรหัสผ่าน "
         "(เช่น 46000 / 46000 หรือ 46110 / 46110)"
     )
 
@@ -71,7 +133,7 @@ def login_screen() -> dict | None:
     if username == password:
         return {"role": "office", "code": username, "username": username}
 
-    st.error("รหัสผ่านไม่ถูกต้อง (สำหรับสาขา/จังหวัด ให้ใช้รหัสเดียวกับชื่อผู้ใช้)")
+    st.error("รหัสผ่านไม่ถูกต้อง (สำหรับจังหวัด/สาขา ให้ใช้รหัสเดียวกับชื่อผู้ใช้)")
     return None
 
 
@@ -87,79 +149,56 @@ if st.session_state.auth_user is None:
     st.rerun()
 
 auth_user = st.session_state.auth_user
+is_admin = auth_user["role"] == "admin"
 
 with st.sidebar:
     st.write(f"ผู้ใช้: **{auth_user['username']}**")
     role_label = (
-        "ผู้ดูแลระบบ (เห็นทั้งหมด)"
-        if auth_user["role"] == "admin"
-        else f"รหัสสิทธิ์: {auth_user['code']}"
+        "ผู้ดูแลระบบ (อัปโหลดได้ + เห็นทั้งหมด)"
+        if is_admin
+        else f"โหมดดูอย่างเดียว (รหัส {auth_user['code']})"
     )
     st.write(role_label)
     if st.button("ออกจากระบบ"):
         st.session_state.auth_user = None
         st.rerun()
 
-# ---------------- ส่วนหัวและอัปโหลดไฟล์ ----------------
+# ---------------- ส่วนหัว ----------------
 st.title("วิเคราะห์รายได้-รายจ่าย ที่ทำการไปรษณีย์")
 st.caption("เปรียบเทียบผลต่างเป็น % พร้อมระบายสีตามสถานะ และแยกสิทธิ์ตามรหัสจังหวัด/สาขาย่อย")
 
-uploaded_file = st.file_uploader("อัปโหลดไฟล์ Excel (.xlsx) หรือ CSV", type=["xlsx", "csv"])
-if uploaded_file is None:
-    st.info(
-        "กรุณาอัปโหลดไฟล์ที่มีคอลัมน์: รหัสไปรษณีย์, ที่ทำการ, รายได้, รายจ่าย "
-        "(และ รหัสจังหวัด หากต้องการแยกสิทธิ์ระดับจังหวัดแบบข้ามหมวดรหัส)"
-    )
+# ---------------- อัปโหลดไฟล์ (เฉพาะ admin เท่านั้น) ----------------
+if is_admin:
+    with st.expander("อัปเดตไฟล์ข้อมูลกลาง (เฉพาะผู้ดูแลระบบ)", expanded=not SHARED_DATA_FILE.exists()):
+        uploaded_file = st.file_uploader(
+            "อัปโหลดไฟล์ Excel (.xlsx) หรือ CSV เพื่ออัปเดตข้อมูลให้ทุกจังหวัดและสาขา",
+            type=["xlsx", "csv"],
+        )
+        if uploaded_file is not None:
+            try:
+                is_csv = uploaded_file.name.lower().endswith(".csv")
+                preview_df = load_dataframe_from_source(uploaded_file, is_csv=is_csv)
+                export_cols = [c for c in preview_df.columns if c not in {"_zip", "_prov"}]
+                SHARED_DATA_FILE.write_bytes(to_excel_bytes(preview_df[export_cols], sheet_name="ข้อมูลกลาง"))
+                st.success(f"อัปเดตไฟล์ข้อมูลกลางเรียบร้อยแล้ว ({len(preview_df)} แถว)")
+                st.rerun()
+            except Exception as e:
+                st.error(f"อ่านไฟล์ไม่สำเร็จ: {e}")
+
+if not SHARED_DATA_FILE.exists():
+    if is_admin:
+        st.info("ยังไม่มีไฟล์ข้อมูลกลางในระบบ กรุณาอัปโหลดไฟล์ Excel หรือ CSV ด้านบน")
+    else:
+        st.warning("ยังไม่มีข้อมูลในระบบ กรุณาติดต่อผู้ดูแลระบบ (admin) เพื่ออัปโหลดไฟล์")
     st.stop()
 
-if uploaded_file.name.lower().endswith(".csv"):
-    df = pd.read_csv(uploaded_file)
-else:
-    preview = pd.read_excel(uploaded_file, header=None, nrows=6)
-    header_row = 0
-    for idx, row in preview.iterrows():
-        text = " ".join(row.dropna().astype(str))
-        if "ที่ทำการ" in text and "รายได้" in text:
-            header_row = idx
-            break
-    uploaded_file.seek(0)
-    df = pd.read_excel(uploaded_file, header=header_row)
-
-df.columns = df.columns.astype(str).str.strip()
-df = df.dropna(how="all")
-
-if "รหัสไปรษณีย์" in df.columns:
-    df["_zip"] = normalize_code_series(df["รหัสไปรษณีย์"])
-if "รหัสจังหวัด" in df.columns:
-    df["_prov"] = normalize_code_series(df["รหัสจังหวัด"])
-
-for col in ["รายได้", "รายจ่าย"]:
-    if col in df.columns:
-        df[col] = pd.to_numeric(df[col], errors="coerce")
-
-if "ที่ทำการ" in df.columns:
-    df["ที่ทำการ"] = df["ที่ทำการ"].astype(str).str.strip()
-
-if {"รายได้", "รายจ่าย"}.issubset(df.columns):
-    df["กำไรสุทธิ"] = df["รายได้"] - df["รายจ่าย"]
-    df["% ส่วนต่าง"] = df.apply(
-        lambda r: (r["กำไรสุทธิ"] / r["รายได้"] * 100)
-        if pd.notna(r["รายได้"]) and r["รายได้"] != 0
-        else 0.0,
-        axis=1,
-    )
-    df["% รายจ่าย/รายได้"] = df.apply(
-        lambda r: (r["รายจ่าย"] / r["รายได้"] * 100)
-        if pd.notna(r["รายได้"]) and r["รายได้"] != 0
-        else 0.0,
-        axis=1,
-    )
+df = load_dataframe_from_source(SHARED_DATA_FILE, is_csv=False)
 
 # ---------------- กรองสิทธิ์ตามผู้ใช้ ----------------
 filtered = df.copy()
 code = auth_user["code"]
 
-if auth_user["role"] == "admin":
+if is_admin:
     col_f1, col_f2, col_f3 = st.columns([1.2, 1.8, 1])
     if "_prov" in filtered.columns:
         prov_opts = sorted([p for p in filtered["_prov"].dropna().unique().tolist() if p])
@@ -186,7 +225,7 @@ else:
 
     if has_prov and (filtered["_prov"] == code).any():
         filtered = filtered[filtered["_prov"] == code]
-        st.info(f"สิทธิ์ระดับจังหวัด ({code}): แสดงทุกสาขาย่อยในสังกัด")
+        st.info(f"สิทธิ์ระดับจังหวัด ({code}): ดูได้อย่างเดียว — แสดงทุกสาขาย่อยในสังกัด")
         if "ที่ทำการ" in filtered.columns:
             sub_opts = sorted(filtered["ที่ทำการ"].dropna().unique().tolist())
             pick = st.multiselect("เลือกเจาะดูสาขาย่อย (เว้นว่าง = ทั้งจังหวัด)", sub_opts)
@@ -194,7 +233,7 @@ else:
                 filtered = filtered[filtered["ที่ทำการ"].isin(pick)]
     elif is_province_code and has_zip and filtered["_zip"].str.startswith(prefix_2).any():
         filtered = filtered[filtered["_zip"].str.startswith(prefix_2)]
-        st.info(f"สิทธิ์ระดับจังหวัด ({code}, เทียบหมวด {prefix_2}xxx): แสดงทุกสาขาย่อยในกลุ่ม")
+        st.info(f"สิทธิ์ระดับจังหวัด ({code}, เทียบหมวด {prefix_2}xxx): ดูได้อย่างเดียว — แสดงทุกสาขาย่อยในกลุ่ม")
         if "ที่ทำการ" in filtered.columns:
             sub_opts = sorted(filtered["ที่ทำการ"].dropna().unique().tolist())
             pick = st.multiselect("เลือกเจาะดูสาขาย่อย (เว้นว่าง = ทั้งกลุ่ม)", sub_opts)
@@ -202,9 +241,9 @@ else:
                 filtered = filtered[filtered["ที่ทำการ"].isin(pick)]
     elif has_zip and (filtered["_zip"] == code).any():
         filtered = filtered[filtered["_zip"] == code]
-        st.info(f"สิทธิ์ระดับสาขา ({code}): แสดงเฉพาะข้อมูลของสาขานี้")
+        st.info(f"สิทธิ์ระดับสาขา ({code}): ดูได้อย่างเดียว — แสดงเฉพาะข้อมูลของสาขานี้")
     else:
-        st.warning(f"ไม่พบข้อมูลที่ตรงกับรหัส {code} ในไฟล์นี้")
+        st.warning(f"ไม่พบข้อมูลที่ตรงกับรหัส {code} ในไฟล์ข้อมูลกลาง")
         st.stop()
 
     sort_by = st.selectbox(
@@ -296,10 +335,11 @@ with tab3:
     if {"ที่ทำการ", "รายได้", "รายจ่าย"}.issubset(filtered.columns):
         st.bar_chart(filtered.set_index("ที่ทำการ")[["รายได้", "รายจ่าย"]])
 
-csv_data = filtered[display_cols].to_csv(index=False).encode("utf-8-sig")
+# ---------------- ปุ่ม Export Excel เฉพาะข้อมูลตามสิทธิ์ ----------------
+excel_bytes = to_excel_bytes(filtered[display_cols], sheet_name="สรุปตามสิทธิ์")
 st.download_button(
-    label="ดาวน์โหลดข้อมูลตามสิทธิ์ที่เห็น (CSV)",
-    data=csv_data,
-    file_name=f"สรุป_{auth_user['username']}.csv",
-    mime="text/csv",
+    label="Export Excel (.xlsx) ตามสิทธิ์ที่เห็น",
+    data=excel_bytes,
+    file_name=f"สรุป_{auth_user['username']}.xlsx",
+    mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
 )
