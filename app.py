@@ -33,7 +33,6 @@ def normalize_code_series(series: pd.Series) -> pd.Series:
     raw = series.astype(str).str.strip()
     num = pd.to_numeric(series, errors="coerce")
     num_str = num.fillna(-1).astype("int64").astype(str)
-    # คงรหัส 5 หลักที่มี 0 นำหน้าไว้ถ้ามี
     cleaned = raw.where(raw.str.fullmatch(r"\d{5}"), num_str)
     return cleaned.where(cleaned != "-1", "")
 
@@ -46,7 +45,10 @@ def get_admin_password() -> str:
 
 def login_screen() -> dict | None:
     st.title("เข้าสู่ระบบวิเคราะห์รายได้-รายจ่าย ที่ทำการไปรษณีย์")
-    st.caption("ผู้ดูแล: admin / 1234 | สาขาหรือจังหวัด: ใช้รหัสไปรษณีย์เป็นทั้งชื่อผู้ใช้และรหัสผ่าน (เช่น 40000 / 40000 หรือ 40110 / 40110)")
+    st.caption(
+        "ผู้ดูแล: admin / 1234 | สาขาหรือจังหวัด: ใช้รหัสไปรษณีย์เป็นทั้งชื่อผู้ใช้และรหัสผ่าน "
+        "(เช่น 46000 / 46000 หรือ 46110 / 46110)"
+    )
 
     with st.form("login_form"):
         username = st.text_input("ชื่อผู้ใช้ (Username)").strip()
@@ -88,7 +90,11 @@ auth_user = st.session_state.auth_user
 
 with st.sidebar:
     st.write(f"ผู้ใช้: **{auth_user['username']}**")
-    role_label = "ผู้ดูแลระบบ (เห็นทั้งหมด)" if auth_user["role"] == "admin" else f"รหัสสิทธิ์: {auth_user['code']}"
+    role_label = (
+        "ผู้ดูแลระบบ (เห็นทั้งหมด)"
+        if auth_user["role"] == "admin"
+        else f"รหัสสิทธิ์: {auth_user['code']}"
+    )
     st.write(role_label)
     if st.button("ออกจากระบบ"):
         st.session_state.auth_user = None
@@ -100,7 +106,10 @@ st.caption("เปรียบเทียบผลต่างเป็น % �
 
 uploaded_file = st.file_uploader("อัปโหลดไฟล์ Excel (.xlsx) หรือ CSV", type=["xlsx", "csv"])
 if uploaded_file is None:
-    st.info("กรุณาอัปโหลดไฟล์ที่มีคอลัมน์: รหัสไปรษณีย์, ที่ทำการ, รายได้, รายจ่าย (และ รหัสจังหวัด หากต้องการแยกสิทธิ์ระดับจังหวัด)")
+    st.info(
+        "กรุณาอัปโหลดไฟล์ที่มีคอลัมน์: รหัสไปรษณีย์, ที่ทำการ, รายได้, รายจ่าย "
+        "(และ รหัสจังหวัด หากต้องการแยกสิทธิ์ระดับจังหวัดแบบข้ามหมวดรหัส)"
+    )
     st.stop()
 
 if uploaded_file.name.lower().endswith(".csv"):
@@ -134,11 +143,15 @@ if "ที่ทำการ" in df.columns:
 if {"รายได้", "รายจ่าย"}.issubset(df.columns):
     df["กำไรสุทธิ"] = df["รายได้"] - df["รายจ่าย"]
     df["% ส่วนต่าง"] = df.apply(
-        lambda r: (r["กำไรสุทธิ"] / r["รายได้"] * 100) if pd.notna(r["รายได้"]) and r["รายได้"] != 0 else 0.0,
+        lambda r: (r["กำไรสุทธิ"] / r["รายได้"] * 100)
+        if pd.notna(r["รายได้"]) and r["รายได้"] != 0
+        else 0.0,
         axis=1,
     )
     df["% รายจ่าย/รายได้"] = df.apply(
-        lambda r: (r["รายจ่าย"] / r["รายได้"] * 100) if pd.notna(r["รายได้"]) and r["รายได้"] != 0 else 0.0,
+        lambda r: (r["รายจ่าย"] / r["รายได้"] * 100)
+        if pd.notna(r["รายได้"]) and r["รายได้"] != 0
+        else 0.0,
         axis=1,
     )
 
@@ -168,18 +181,26 @@ if auth_user["role"] == "admin":
 else:
     has_zip = "_zip" in filtered.columns
     has_prov = "_prov" in filtered.columns
+    is_province_code = code.endswith("000") and len(code) == 5
+    prefix_2 = code[:2] if is_province_code else None
 
     if has_prov and (filtered["_prov"] == code).any():
-        # ตรงกับระดับจังหวัด (เช่น 40000) -> เห็นทุกสาขาย่อยในจังหวัดนั้น
         filtered = filtered[filtered["_prov"] == code]
-        st.info(f"สิทธิ์ระดับจังหวัด ({code}): แสดงทุกสาขาย่อยในสังกัด (ไม่ขึ้นกับลำดับแถวใน Excel)")
+        st.info(f"สิทธิ์ระดับจังหวัด ({code}): แสดงทุกสาขาย่อยในสังกัด")
         if "ที่ทำการ" in filtered.columns:
             sub_opts = sorted(filtered["ที่ทำการ"].dropna().unique().tolist())
             pick = st.multiselect("เลือกเจาะดูสาขาย่อย (เว้นว่าง = ทั้งจังหวัด)", sub_opts)
             if pick:
                 filtered = filtered[filtered["ที่ทำการ"].isin(pick)]
+    elif is_province_code and has_zip and filtered["_zip"].str.startswith(prefix_2).any():
+        filtered = filtered[filtered["_zip"].str.startswith(prefix_2)]
+        st.info(f"สิทธิ์ระดับจังหวัด ({code}, เทียบหมวด {prefix_2}xxx): แสดงทุกสาขาย่อยในกลุ่ม")
+        if "ที่ทำการ" in filtered.columns:
+            sub_opts = sorted(filtered["ที่ทำการ"].dropna().unique().tolist())
+            pick = st.multiselect("เลือกเจาะดูสาขาย่อย (เว้นว่าง = ทั้งกลุ่ม)", sub_opts)
+            if pick:
+                filtered = filtered[filtered["ที่ทำการ"].isin(pick)]
     elif has_zip and (filtered["_zip"] == code).any():
-        # ตรงกับระดับสาขาย่อย (เช่น 40110) -> เห็นเฉพาะสาขานั้น
         filtered = filtered[filtered["_zip"] == code]
         st.info(f"สิทธิ์ระดับสาขา ({code}): แสดงเฉพาะข้อมูลของสาขานี้")
     else:
@@ -207,10 +228,26 @@ total_margin = (total_profit / total_rev * 100) if total_rev != 0 else 0
 profit_cls = "kpi-green" if total_profit >= 0 else "kpi-red"
 
 c1, c2, c3, c4 = st.columns(4)
-c1.markdown(f'<div class="kpi-card kpi-blue"><div class="kpi-label">รายได้รวม</div><div class="kpi-value">{total_rev:,.0f}</div><div class="kpi-sub">บาท</div></div>', unsafe_allow_html=True)
-c2.markdown(f'<div class="kpi-card kpi-amber"><div class="kpi-label">รายจ่ายรวม</div><div class="kpi-value">{total_exp:,.0f}</div><div class="kpi-sub">บาท</div></div>', unsafe_allow_html=True)
-c3.markdown(f'<div class="kpi-card {profit_cls}"><div class="kpi-label">กำไรสุทธิรวม</div><div class="kpi-value">{total_profit:,.0f}</div><div class="kpi-sub">รายได้ − รายจ่าย</div></div>', unsafe_allow_html=True)
-c4.markdown(f'<div class="kpi-card {profit_cls}"><div class="kpi-label">% ส่วนต่างภาพรวม</div><div class="kpi-value">{total_margin:+.2f}%</div><div class="kpi-sub">เทียบกับรายได้รวม</div></div>', unsafe_allow_html=True)
+c1.markdown(
+    f'<div class="kpi-card kpi-blue"><div class="kpi-label">รายได้รวม</div>'
+    f'<div class="kpi-value">{total_rev:,.0f}</div><div class="kpi-sub">บาท</div></div>',
+    unsafe_allow_html=True,
+)
+c2.markdown(
+    f'<div class="kpi-card kpi-amber"><div class="kpi-label">รายจ่ายรวม</div>'
+    f'<div class="kpi-value">{total_exp:,.0f}</div><div class="kpi-sub">บาท</div></div>',
+    unsafe_allow_html=True,
+)
+c3.markdown(
+    f'<div class="kpi-card {profit_cls}"><div class="kpi-label">กำไรสุทธิรวม</div>'
+    f'<div class="kpi-value">{total_profit:,.0f}</div><div class="kpi-sub">รายได้ − รายจ่าย</div></div>',
+    unsafe_allow_html=True,
+)
+c4.markdown(
+    f'<div class="kpi-card {profit_cls}"><div class="kpi-label">% ส่วนต่างภาพรวม</div>'
+    f'<div class="kpi-value">{total_margin:+.2f}%</div><div class="kpi-sub">เทียบกับรายได้รวม</div></div>',
+    unsafe_allow_html=True,
+)
 
 st.write("")
 
@@ -228,6 +265,7 @@ def color_margin(val):
     if val < 20:
         return "background-color: #fef3c7; color: #92400e; font-weight: 600;"
     return "background-color: #dcfce7; color: #166534; font-weight: 600;"
+
 
 display_cols = [c for c in filtered.columns if c not in {"_zip", "_prov"}]
 
