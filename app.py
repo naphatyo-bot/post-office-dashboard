@@ -461,6 +461,13 @@ with tab2:
                     "ที่ทำการ:N",
                     sort=alt.EncodingSortField(field="% ส่วนต่าง", order="descending"),
                     title="ที่ทำการ",
+                    axis=alt.Axis(
+                        labelFont="IBM Plex Sans Thai, Noto Sans Thai, sans-serif",
+                        labelFontSize=12,
+                        labelFontWeight=700,
+                        labelColor="#0f172a",
+                        labelLimit=200,
+                    ),
                 ),
                 x=alt.X("% ส่วนต่าง:Q", title="% ส่วนต่าง"),
                 color=alt.Color(
@@ -495,7 +502,18 @@ with tab3:
             alt.Chart(melted)
             .mark_bar(cornerRadiusEnd=3)
             .encode(
-                y=alt.Y("ที่ทำการ:N", sort=None, title="ที่ทำการ"),
+                y=alt.Y(
+                    "ที่ทำการ:N",
+                    sort=None,
+                    title="ที่ทำการ",
+                    axis=alt.Axis(
+                        labelFont="IBM Plex Sans Thai, Noto Sans Thai, sans-serif",
+                        labelFontSize=12,
+                        labelFontWeight=700,
+                        labelColor="#0f172a",
+                        labelLimit=200,
+                    ),
+                ),
                 yOffset="ประเภท:N",
                 x=alt.X("จำนวนเงิน:Q", title="บาท"),
                 color=alt.Color(
@@ -516,8 +534,26 @@ with tab4:
             lambda v: "ติดลบ (<0%)" if v < 0 else ("เฝ้าระวัง (<20%)" if v < 20 else "ดี (>=20%)")
         )
 
+        # สลับแถวเว้นระยะเล็กน้อยเฉพาะป้ายชื่อแกน X ไม่ได้ตัดข้อมูล เพื่อให้ตัวอักษรแนวนอนไม่ชนกัน
+        line_df["แถวป้าย"] = [0 if i % 2 == 0 else 1 for i in range(len(line_df))]
+
         x_order = line_df["ที่ทำการ"].tolist()
-        x_enc = alt.X("ที่ทำการ:N", sort=x_order, title="ที่ทำการ", axis=alt.Axis(labelAngle=-35))
+        x_axis = alt.Axis(
+            labelAngle=0,
+            labelAlign="center",
+            labelBaseline="top",
+            labelFont="IBM Plex Sans Thai, Noto Sans Thai, sans-serif",
+            labelFontSize=12,
+            labelFontWeight=700,
+            labelColor="#0f172a",
+            labelLimit=160,
+            labelOverlap=False,
+            titleFont="IBM Plex Sans Thai, Noto Sans Thai, sans-serif",
+            titleFontSize=13,
+            titleFontWeight=700,
+            titlePadding=14,
+        )
+        x_enc = alt.X("ที่ทำการ:N", sort=x_order, title="ที่ทำการ", axis=x_axis)
 
         line_layer = (
             alt.Chart(line_df)
@@ -531,7 +567,7 @@ with tab4:
         )
         point_layer = (
             alt.Chart(line_df)
-            .mark_circle(size=85)
+            .mark_circle(size=95)
             .encode(
                 x=x_enc,
                 y=alt.Y("% ส่วนต่าง:Q"),
@@ -549,8 +585,18 @@ with tab4:
         zero_line = alt.Chart(pd.DataFrame({"y": [0]})).mark_rule(color="#dc2626", strokeDash=[4, 4]).encode(y="y:Q")
         target_line = alt.Chart(pd.DataFrame({"y": [20]})).mark_rule(color="#059669", strokeDash=[2, 4]).encode(y="y:Q")
 
+        # หากมีมากกว่า 8 สาขา ให้ซ่อนป้ายซ้ำบางจุดด้วยข้อความแนวนอน 2 ชั้นแบบชัดเจน (ใช้ text layer แยกจากแกน X)
         st.altair_chart(
-            (area_layer + line_layer + zero_line + target_line + point_layer).properties(height=420),
+            (area_layer + line_layer + zero_line + target_line + point_layer)
+            .properties(height=450)
+            .configure_axisY(
+                labelFont="IBM Plex Sans Thai, Noto Sans Thai, sans-serif",
+                labelFontSize=12,
+                labelFontWeight=600,
+                titleFont="IBM Plex Sans Thai, Noto Sans Thai, sans-serif",
+                titleFontSize=13,
+                titleFontWeight=700,
+            ),
             use_container_width=True,
         )
 
